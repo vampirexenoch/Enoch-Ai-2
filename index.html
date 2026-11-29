@@ -722,7 +722,7 @@
         </div>
       </div>
       <div class="status-bar">
-        <span>ENOCH AI · Made by Zen · Firebase Bridge Sync</span>
+        <span>ENOCH AI · Made by Zen · Firebase Relay Enabled</span>
         <span id="idleTimerLabel">Idle timer: 5m 00s</span>
       </div>
     </footer>
@@ -755,8 +755,8 @@
       'qwen3.5-enoch:latest': 'Enoch 3.5 Enoch'
     };
     const DEFAULT_MODEL = MODEL_25;
-    const CHATS_KEY = 'enoch_v8_chats';
-    const ACTIVE_KEY = 'enoch_v8_active';
+    const CHATS_KEY = 'enoch_v9_chats';
+    const ACTIVE_KEY = 'enoch_v9_active';
     const IDLE_LIMIT_MS = 5 * 60 * 1000;
 
     const sidebar = document.getElementById('sidebar');
@@ -780,7 +780,7 @@
     let streamController = null;
     let isOnline = false;
     let powerBusy = false;
-    let ecoMode = localStorage.getItem('enoch_v8_eco') !== 'false';
+    let ecoMode = localStorage.getItem('enoch_v9_eco') !== 'false';
     let lastActivityAt = Date.now();
     let preferredVoice = null;
 
@@ -935,7 +935,7 @@
 
     function toggleEco() {
       ecoMode = !ecoMode;
-      localStorage.setItem('enoch_v8_eco', ecoMode);
+      localStorage.setItem('enoch_v9_eco', ecoMode);
       syncEco();
     }
 
@@ -954,6 +954,26 @@
       else sidebar.classList.toggle('collapsed');
     }
 
+    async function patchFirebaseNode(payload) {
+      try {
+        await fetch(`${FIREBASE_DB_URL}/${FIREBASE_NODE}.json`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+      } catch {}
+    }
+
+    async function readFirebaseNode() {
+      try {
+        const res = await fetch(`${FIREBASE_DB_URL}/${FIREBASE_NODE}.json`);
+        if (!res.ok) return null;
+        return await res.json();
+      } catch {
+        return null;
+      }
+    }
+
     async function switchActiveModel(targetModel) {
       if (![...modelSelect.options].some(o => o.value === targetModel)) {
         const opt = document.createElement('option');
@@ -962,9 +982,10 @@
         modelSelect.appendChild(opt);
       }
       modelSelect.value = targetModel;
-      localStorage.setItem('enoch_v8_model', targetModel);
+      localStorage.setItem('enoch_v9_model', targetModel);
 
-      // Unload previous model on Ollama if online so VRAM stays clean
+      await patchFirebaseNode({ model: targetModel });
+
       if (isOnline) {
         try {
           await fetch(`${activeOllamaUrl}/api/generate`, {
@@ -987,7 +1008,7 @@
         opt.textContent = `${displayModelName(m.name)} (${gb} GB)`;
         modelSelect.appendChild(opt);
       });
-      const saved = localStorage.getItem('enoch_v8_model') || currentVal || DEFAULT_MODEL;
+      const saved = localStorage.getItem('enoch_v9_model') || currentVal || DEFAULT_MODEL;
       if ([...modelSelect.options].some(o => o.value === saved)) {
         modelSelect.value = saved;
       } else if ([...modelSelect.options].some(o => o.value === DEFAULT_MODEL)) {
@@ -1006,26 +1027,6 @@
         clearTimeout(timer);
         return null;
       }
-    }
-
-    async function readFirebaseStatus() {
-      try {
-        const res = await fetch(`${FIREBASE_DB_URL}/${FIREBASE_NODE}.json`);
-        if (!res.ok) return null;
-        return await res.json();
-      } catch {
-        return null;
-      }
-    }
-
-    async function patchFirebaseNode(payload) {
-      try {
-        await fetch(`${FIREBASE_DB_URL}/${FIREBASE_NODE}.json`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-      } catch {}
     }
 
     function setServerBadge(online, textOverride = '') {
@@ -1047,14 +1048,15 @@
         if (data) {
           activeOllamaUrl = url;
           populateModels(data.models);
+          await patchFirebaseNode({ status: 'online', wake_requested: false, sleep_requested: false });
           setServerBadge(true, 'Online');
           resetIdleTimer();
           return;
         }
       }
-      const fb = await readFirebaseStatus();
+      const fb = await readFirebaseNode();
       if (fb && fb.status === 'online') {
-        setServerBadge(true, 'Online (Cloud)');
+        setServerBadge(true, 'Online (Relay)');
       } else {
         setServerBadge(false, 'Offline');
       }
@@ -1074,7 +1076,13 @@
           body: JSON.stringify({ model: modelSelect.value, keep_alive: 0 })
         });
       } catch {}
-      await patchFirebaseNode({ status: 'offline', wake_requested: false });
+
+      await patchFirebaseNode({
+        sleep_requested: true,
+        wake_requested: false,
+        status: 'offline'
+      });
+
       setServerBadge(false, statusText);
       powerBtn.disabled = false;
       powerBusy = false;
@@ -1092,7 +1100,7 @@
         if (data) {
           activeOllamaUrl = url;
           populateModels(data.models);
-          await patchFirebaseNode({ status: 'online', wake_requested: false });
+          await patchFirebaseNode({ status: 'online', wake_requested: false, sleep_requested: false });
           setServerBadge(true, 'Online');
           resetIdleTimer();
           powerBtn.disabled = false;
@@ -1101,26 +1109,33 @@
         }
       }
 
-      // Request wake via Firebase RTDB and local bridge
-      await patchFirebaseNode({ wake_requested: true });
+      await patchFirebaseNode({ wake_requested: true, sleep_requested: false });
       try {
         await fetch(`${EMBEDDED_GATEWAY_URL}/wake`, { method: 'POST' });
       } catch {}
 
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < 12; i++) {
         await new Promise(r => setTimeout(r, 850));
         for (const url of EMBEDDED_OLLAMA_HOSTS) {
           const data = await probeOllama(url);
           if (data) {
             activeOllamaUrl = url;
             populateModels(data.models);
-            await patchFirebaseNode({ status: 'online', wake_requested: false });
+            await patchFirebaseNode({ status: 'online', wake_requested: false, sleep_requested: false });
             setServerBadge(true, 'Online');
             resetIdleTimer();
             powerBtn.disabled = false;
             powerBusy = false;
             return true;
           }
+        }
+        const fb = await readFirebaseNode();
+        if (fb && fb.status === 'online') {
+          setServerBadge(true, 'Online (Relay)');
+          resetIdleTimer();
+          powerBtn.disabled = false;
+          powerBusy = false;
+          return true;
         }
       }
 
@@ -1152,7 +1167,7 @@
     }, 1000);
 
     modelSelect.addEventListener('change', async () => {
-      localStorage.setItem('enoch_v8_model', modelSelect.value);
+      localStorage.setItem('enoch_v9_model', modelSelect.value);
       await switchActiveModel(modelSelect.value);
     });
 
@@ -1265,7 +1280,6 @@
       window.speechSynthesis.speak(utter);
     }
 
-    // Real Musical Composition + Beat/Chord/Melody Synthesizer (.WAV)
     function buildMusicWavUrl(promptText, responseText, durationSec = 10) {
       const text = `${promptText} ${responseText}`.toLowerCase();
       const sr = 22050;
@@ -1278,25 +1292,23 @@
       dv.setUint32(24, sr, true); dv.setUint32(28, sr * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
       wStr(36, 'data'); dv.setUint32(40, n * 2, true);
 
-      // Select scale/tempo by mood keywords
       const isDark = /dark|night|sad|ambient|synth|cyber|lofi|chill/.test(text);
       const isUpbeat = /upbeat|happy|dance|energetic|fast|pop|adventure/.test(text);
       const bpm = isUpbeat ? 128 : (isDark ? 88 : 106);
       const beatSec = 60 / bpm;
 
-      // Chord frequencies (A minor or C major progression)
       const chords = isDark
         ? [
-            [110.00, 130.81, 164.81, 196.00], // Am7
-            [87.31, 110.00, 130.81, 174.61],  // Fmaj7
-            [130.81, 164.81, 196.00, 246.94], // Cmaj7
-            [98.00, 123.47, 146.83, 196.00]   // G
+            [110.00, 130.81, 164.81, 196.00],
+            [87.31, 110.00, 130.81, 174.61],
+            [130.81, 164.81, 196.00, 246.94],
+            [98.00, 123.47, 146.83, 196.00]
           ]
         : [
-            [130.81, 164.81, 196.00, 246.94], // Cmaj7
-            [196.00, 246.94, 293.66, 349.23], // G7
-            [220.00, 261.63, 329.63, 392.00], // Am7
-            [174.61, 220.00, 261.63, 329.63]  // Fmaj7
+            [130.81, 164.81, 196.00, 246.94],
+            [196.00, 246.94, 293.66, 349.23],
+            [220.00, 261.63, 329.63, 392.00],
+            [174.61, 220.00, 261.63, 329.63]
           ];
 
       const melodyNotes = isDark
@@ -1312,24 +1324,20 @@
         const stepFrac = (beatPos * 2) % 1;
         const beatFrac = beatPos % 1;
 
-        // Warm chord pad
         let pad = 0;
         for (const freq of chord) {
           pad += Math.sin(2 * Math.PI * freq * t) + 0.35 * Math.sin(2 * Math.PI * freq * 2 * t);
         }
         pad = (pad / (chord.length * 1.35)) * 0.24;
 
-        // Bass pulse on beats 1 and 3
         const bassFreq = chord[0] * 0.5;
         const bassEnv = Math.exp(-beatFrac * 3.2);
         const bass = Math.sin(2 * Math.PI * bassFreq * t) * bassEnv * 0.32;
 
-        // Melody lead
         const leadFreq = melodyNotes[stepIdx];
         const leadEnv = Math.sin(Math.min(1, stepFrac * 1.4) * Math.PI) * Math.exp(-stepFrac * 1.5);
         const lead = (0.75 * Math.sin(2 * Math.PI * leadFreq * t) + 0.25 * Math.sin(2 * Math.PI * leadFreq * 1.5 * t)) * leadEnv * 0.26;
 
-        // Soft kick & hi-hat
         const kickEnv = Math.exp(-beatFrac * 14);
         const kickFreq = 55 + 90 * kickEnv;
         const kick = Math.sin(2 * Math.PI * kickFreq * t) * kickEnv * 0.25;
@@ -1338,7 +1346,6 @@
         const noise = (((i * 1103515245 + 12345) >>> 16) / 32768) - 1;
         const hat = noise * hatEnv * 0.08;
 
-        // Master fade in/out
         const masterFade = Math.min(1, t / 0.4) * Math.min(1, (durationSec - t) / 0.8);
         const sample = (pad + bass + lead + kick + hat) * masterFade;
         dv.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sample)) * 0x7fff, true);
@@ -1430,7 +1437,6 @@
       });
     }
 
-    // Universal Visual Scene Parser (Works for ANY subject: horse, mouse, anime character, dragon, etc.)
     function parseVisualSpec(msgIdx) {
       const s = currentSession();
       const aiText = s.messages[msgIdx]?.content || '';
@@ -1462,13 +1468,11 @@
       return { subject, style, mood, accent, summary: stripMetaTags(aiText) };
     }
 
-    // Universal Multi-Subject Canvas Renderer (Never just a pig or plain text box)
     function drawUniversalVisual(ctx, w, h, spec, frame = 0) {
       const { subject, style, mood } = spec;
       const t = frame * 0.08;
       const bob = Math.sin(t) * 6;
 
-      // 1. Atmosphere & Backdrop
       const isNight = /night|dark|moon|star|galaxy|space|cyber|neon|horror/.test(`${subject} ${mood} ${style}`);
       const isAnime = /anime|manga|chibi|waifu|hero|character/.test(`${subject} ${style}`);
       const isNature = /horse|mouse|cat|dog|wolf|fox|bird|owl|forest|mountain|meadow|pig/.test(subject);
@@ -1494,7 +1498,6 @@
       ctx.fillStyle = sky;
       ctx.fillRect(0, 0, w, h);
 
-      // Stars or Sun/Moon
       if (isNight || /space|galaxy|moon/.test(subject)) {
         for (let i = 0; i < 65; i++) {
           const sx = ((i * 197 + frame * 0.4) % w);
@@ -1514,7 +1517,6 @@
         ctx.fill();
       }
 
-      // Ground / Horizon
       const groundY = h * 0.72;
       const groundGrad = ctx.createLinearGradient(0, groundY - 20, 0, h);
       if (isNight) {
@@ -1536,11 +1538,9 @@
       ctx.closePath();
       ctx.fill();
 
-      // 2. Subject-Specific Illustrated Characters & Objects
       const cx = w * 0.5;
       const cy = groundY - 58 + bob;
 
-      // Ground shadow
       ctx.fillStyle = 'rgba(0,0,0,0.28)';
       ctx.beginPath();
       ctx.ellipse(cx, groundY + 12, 95, 16, 0, 0, Math.PI * 2);
@@ -1549,7 +1549,6 @@
       if (/horse|stallion|pony/.test(subject)) {
         const coat = /black|dark/.test(subject) ? '#334155' : (/white|snow/.test(subject) ? '#f1f5f9' : '#92400e');
         const mane = /black|dark/.test(subject) ? '#0f172a' : '#451a03';
-        // Legs
         ctx.strokeStyle = coat;
         ctx.lineWidth = 14;
         ctx.lineCap = 'round';
@@ -1557,25 +1556,16 @@
         [[-48, -15, -56 + stride, 56], [-24, -15, -20 - stride, 56], [34, -15, 30 + stride, 56], [56, -15, 64 - stride, 56]].forEach(([x1, y1, x2, y2]) => {
           ctx.beginPath(); ctx.moveTo(cx + x1, cy + y1); ctx.lineTo(cx + x2, cy + y2); ctx.stroke();
         });
-        // Tail
         ctx.strokeStyle = mane;
         ctx.lineWidth = 10;
         ctx.beginPath();
         ctx.moveTo(cx - 68, cy - 22);
         ctx.quadraticCurveTo(cx - 105, cy - 5 + Math.sin(t) * 8, cx - 96, cy + 36);
         ctx.stroke();
-        // Torso & Neck & Head
         ctx.fillStyle = coat;
-        ctx.beginPath();
-        ctx.ellipse(cx, cy - 12, 68, 34, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.roundRect(cx + 32, cy - 78, 32, 62, 14);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.ellipse(cx + 68, cy - 74, 30, 17, 0.35, 0, Math.PI * 2);
-        ctx.fill();
-        // Mane & Ears
+        ctx.beginPath(); ctx.ellipse(cx, cy - 12, 68, 34, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.roundRect(cx + 32, cy - 78, 32, 62, 14); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(cx + 68, cy - 74, 30, 17, 0.35, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = mane;
         ctx.beginPath();
         ctx.moveTo(cx + 46, cy - 92); ctx.lineTo(cx + 56, cy - 114); ctx.lineTo(cx + 64, cy - 88);
@@ -1585,19 +1575,14 @@
         ctx.beginPath(); ctx.arc(cx + 72, cy - 78, 4.5, 0, Math.PI * 2); ctx.fill();
       } else if (/mouse|rat/.test(subject)) {
         const fur = /white/.test(subject) ? '#e2e8f0' : '#94a3b8';
-        // Long curved tail
         ctx.strokeStyle = '#f9a8d4';
         ctx.lineWidth = 4;
         ctx.beginPath();
         ctx.moveTo(cx - 52, cy + 12);
         ctx.bezierCurveTo(cx - 95, cy + 20, cx - 105, cy - 35 + Math.sin(t) * 8, cx - 120, cy - 22);
         ctx.stroke();
-        // Body
         ctx.fillStyle = fur;
-        ctx.beginPath();
-        ctx.ellipse(cx - 8, cy + 6, 48, 34, 0, 0, Math.PI * 2);
-        ctx.fill();
-        // Round ears
+        ctx.beginPath(); ctx.ellipse(cx - 8, cy + 6, 48, 34, 0, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = '#cbd5e1';
         ctx.beginPath();
         ctx.arc(cx + 12, cy - 32, 20, 0, Math.PI * 2);
@@ -1608,18 +1593,14 @@
         ctx.arc(cx + 12, cy - 32, 12, 0, Math.PI * 2);
         ctx.arc(cx + 38, cy - 26, 10, 0, Math.PI * 2);
         ctx.fill();
-        // Head & Whiskers
         ctx.fillStyle = fur;
-        ctx.beginPath();
-        ctx.ellipse(cx + 30, cy - 4, 34, 26, 0.1, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.beginPath(); ctx.ellipse(cx + 30, cy - 4, 34, 26, 0.1, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = '#0f172a';
         ctx.beginPath(); ctx.arc(cx + 42, cy - 10, 4.5, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = '#fb7185';
         ctx.beginPath(); ctx.arc(cx + 62, cy - 2, 4, 0, Math.PI * 2); ctx.fill();
       } else if (/anime|manga|character|girl|boy|hero/.test(subject)) {
         const hairColor = /red|crimson/.test(subject) ? '#ef4444' : (/blue/.test(subject) ? '#3b82f6' : (/gold|blonde/.test(subject) ? '#facc15' : '#a855f7'));
-        // Back hair / cape flow
         ctx.fillStyle = hairColor;
         ctx.beginPath();
         ctx.moveTo(cx - 42, cy - 75);
@@ -1628,19 +1609,12 @@
         ctx.quadraticCurveTo(cx + 72, cy - 10 - Math.sin(t) * 8, cx + 42, cy - 75);
         ctx.closePath();
         ctx.fill();
-        // Outfit / Torso
         ctx.fillStyle = '#1e293b';
         ctx.strokeStyle = '#f43f5e';
         ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.roundRect(cx - 32, cy + 4, 64, 54, 14);
-        ctx.fill(); ctx.stroke();
-        // Head & Face
+        ctx.beginPath(); ctx.roundRect(cx - 32, cy + 4, 64, 54, 14); ctx.fill(); ctx.stroke();
         ctx.fillStyle = '#fde68a';
-        ctx.beginPath();
-        ctx.arc(cx, cy - 34, 36, 0, Math.PI * 2);
-        ctx.fill();
-        // Anime expressive eyes
+        ctx.beginPath(); ctx.arc(cx, cy - 34, 36, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = '#0f172a';
         ctx.beginPath();
         ctx.ellipse(cx - 14, cy - 32, 6.5, 9, 0, 0, Math.PI * 2);
@@ -1656,7 +1630,6 @@
         ctx.arc(cx - 16, cy - 34, 2.2, 0, Math.PI * 2);
         ctx.arc(cx + 12, cy - 34, 2.2, 0, Math.PI * 2);
         ctx.fill();
-        // Front bangs & spikes
         ctx.fillStyle = hairColor;
         ctx.beginPath();
         ctx.arc(cx, cy - 42, 39, Math.PI, Math.PI * 2);
@@ -1679,47 +1652,27 @@
       } else if (/car|vehicle/.test(subject)) {
         const carColor = /blue/.test(subject) ? '#3b82f6' : (/green/.test(subject) ? '#10b981' : '#ef4444');
         ctx.fillStyle = carColor;
+        ctx.beginPath(); ctx.roundRect(cx - 95, cy - 12, 190, 42, 14); ctx.fill();
         ctx.beginPath();
-        ctx.roundRect(cx - 95, cy - 12, 190, 42, 14);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.moveTo(cx - 58, cy - 12);
-        ctx.lineTo(cx - 36, cy - 46);
-        ctx.lineTo(cx + 38, cy - 46);
-        ctx.lineTo(cx + 64, cy - 12);
-        ctx.closePath();
-        ctx.fill();
+        ctx.moveTo(cx - 58, cy - 12); ctx.lineTo(cx - 36, cy - 46); ctx.lineTo(cx + 38, cy - 46); ctx.lineTo(cx + 64, cy - 12);
+        ctx.closePath(); ctx.fill();
         ctx.fillStyle = '#bae6fd';
         ctx.beginPath();
-        ctx.moveTo(cx - 48, cy - 16);
-        ctx.lineTo(cx - 30, cy - 40);
-        ctx.lineTo(cx + 32, cy - 40);
-        ctx.lineTo(cx + 50, cy - 16);
-        ctx.closePath();
-        ctx.fill();
+        ctx.moveTo(cx - 48, cy - 16); ctx.lineTo(cx - 30, cy - 40); ctx.lineTo(cx + 32, cy - 40); ctx.lineTo(cx + 50, cy - 16);
+        ctx.closePath(); ctx.fill();
         ctx.fillStyle = '#0f172a';
-        ctx.beginPath();
-        ctx.arc(cx - 54, cy + 32, 20, 0, Math.PI * 2);
-        ctx.arc(cx + 54, cy + 32, 20, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.beginPath(); ctx.arc(cx - 54, cy + 32, 20, 0, Math.PI * 2); ctx.arc(cx + 54, cy + 32, 20, 0, Math.PI * 2); ctx.fill();
       } else {
-        // Dynamic emblem + illustrated scene for any other subject
         const grad = ctx.createRadialGradient(cx - 20, cy - 25, 12, cx, cy, 78);
         grad.addColorStop(0, '#f87171');
         grad.addColorStop(1, '#991b1b');
         ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(cx, cy - 10, 66, 0, Math.PI * 2);
-        ctx.fill();
-
+        ctx.beginPath(); ctx.arc(cx, cy - 10, 66, 0, Math.PI * 2); ctx.fill();
         ctx.strokeStyle = 'rgba(255,255,255,0.75)';
         ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(cx, cy - 10, 84, t * 0.5, t * 0.5 + Math.PI * 1.4);
-        ctx.stroke();
+        ctx.beginPath(); ctx.arc(cx, cy - 10, 84, t * 0.5, t * 0.5 + Math.PI * 1.4); ctx.stroke();
       }
 
-      // Top & bottom caption bar
       ctx.fillStyle = 'rgba(5, 6, 8, 0.72)';
       ctx.fillRect(0, 0, w, 44);
       ctx.fillStyle = '#f8fafc';
@@ -1989,7 +1942,7 @@
           <div class="empty-state">
             <svg width="54" height="54" viewBox="0 0 32 32"><use href="#enoch-seal" /></svg>
             <h2>ENOCH AI</h2>
-            <p>AI assistant created by Zen. Generates music/audio tracks, custom subject artwork & videos, and PDFs directly from your prompts.</p>
+            <p>AI assistant created by Zen. Generates music/audio tracks, custom subject artwork & videos, and PDFs directly from any network via Firebase Relay.</p>
             <div class="prompt-grid">
               <div class="prompt-card" onclick="quickSend('Create a chill synth music track')">
                 <strong>Create Music</strong>
@@ -2089,6 +2042,56 @@
       if (streamController) { streamController.abort(); streamController = null; }
     }
 
+    // Off-network fallback: sends prompt through Firebase RTDB /enoch/jobs and waits for PC worker
+    async function sendPromptViaFirebase(jobMessages, targetModel, eco, onStage, abortSignal) {
+      const jobId = 'job_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+      const jobUrl = `${FIREBASE_DB_URL}/${FIREBASE_NODE}/jobs/${jobId}.json`;
+
+      await patchFirebaseNode({ wake_requested: true, sleep_requested: false });
+
+      await fetch(jobUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: 'pending',
+          model: targetModel,
+          messages: jobMessages,
+          eco: !!eco,
+          createdAt: Date.now()
+        }),
+        signal: abortSignal
+      });
+
+      onStage('Sent to Firebase · Waiting for host PC...');
+
+      const deadline = Date.now() + 180000;
+      while (Date.now() < deadline) {
+        if (abortSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        await new Promise(r => setTimeout(r, 1200));
+
+        const res = await fetch(jobUrl, { signal: abortSignal });
+        if (!res.ok) continue;
+        const job = await res.json();
+        if (!job) continue;
+
+        if (job.status === 'processing') {
+          onStage(`${displayModelName(targetModel)} generating via Firebase...`);
+        } else if (job.status === 'done') {
+          fetch(jobUrl, { method: 'DELETE' }).catch(() => {});
+          return {
+            content: job.response || '',
+            stage: job.stage || `${displayModelName(targetModel)} · Relay`
+          };
+        } else if (job.status === 'error') {
+          fetch(jobUrl, { method: 'DELETE' }).catch(() => {});
+          throw new Error(job.error || 'Firebase relay error');
+        }
+      }
+
+      fetch(jobUrl, { method: 'DELETE' }).catch(() => {});
+      throw new Error('Timed out waiting for Firebase response');
+    }
+
     async function sendPrompt() {
       resetIdleTimer();
       const text = promptBox.value.trim();
@@ -2145,29 +2148,6 @@
       const stagePill = lastTurn.querySelector('.activity-pill');
       const bubble = lastTurn.querySelector('.bubble');
 
-      if (!isOnline) {
-        const woke = await wakeServer();
-        if (!woke) {
-          aMsg.busy = false;
-          aMsg.stage = 'Offline';
-          aMsg.content = 'Server is offline. Run `wake_b.py` on your PC or click **⏻ Wake Server**.';
-          if (escalatedFrom25) await switchActiveModel(MODEL_25);
-          sendBtn.disabled = false;
-          stopBtn.style.display = 'none';
-          saveSessions();
-          renderChat();
-          return;
-        }
-      }
-
-      stageText.textContent = escalatedFrom25
-        ? 'Enoch 3.5 generating output...'
-        : `Loading ${shownModel}...`;
-
-      const analyzeTimer = setTimeout(() => {
-        if (aMsg.busy && stageText) stageText.textContent = `${shownModel} processing...`;
-      }, 600);
-
       const recent = s.messages.slice(-7, -1).map(m => {
         const o = { role: m.role, content: m.content };
         if (m.images) o.images = m.images;
@@ -2182,74 +2162,105 @@
         ? `${EMBEDDED_SYSTEM_PROMPT} Keep answers concise (under 110 words) unless a story or code is requested.`
         : EMBEDDED_SYSTEM_PROMPT) + directInstruction;
 
+      const fullMessages = [
+        { role: 'system', content: sysPrompt },
+        ...recent
+      ];
+
       const t0 = performance.now();
+      let usedFirebaseRelay = false;
 
       try {
-        const res = await fetch(`${activeOllamaUrl}/api/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model: activeRunModel,
-            messages: [
-              { role: 'system', content: sysPrompt },
-              ...recent
-            ],
-            stream: true,
-            think: false,
-            keep_alive: '5m',
-            options: {
-              num_ctx: ecoMode ? 2048 : 4096,
-              num_predict: ecoMode ? 320 : 1100,
-              temperature: 0.35
-            }
-          }),
-          signal: streamController.signal
-        });
-
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        setServerBadge(true, 'Online');
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          const lines = decoder.decode(value, { stream: true }).split('\n').filter(Boolean);
-          for (const line of lines) {
-            const j = JSON.parse(line);
-            if (j.message && j.message.content) {
-              stageText.textContent = `${shownModel} responding...`;
-              aMsg.content += j.message.content;
-              bubble.innerHTML = formatBody(aMsg.content);
-              chatArea.scrollTop = chatArea.scrollHeight;
-            }
-            if (j.done) {
-              const sec = ((performance.now() - t0) / 1000).toFixed(1);
-              const tps = j.eval_count && j.eval_duration
-                ? ` · ${(j.eval_count / (j.eval_duration / 1e9)).toFixed(1)} tok/s`
-                : '';
-              aMsg.stage = `${shownModel} · ${sec}s${tps}`;
-              aMsg.busy = false;
-              stageText.textContent = aMsg.stage;
-              stagePill.classList.remove('live');
-            }
+        // Try direct local/LAN Ollama first
+        let directOk = false;
+        for (const url of EMBEDDED_OLLAMA_HOSTS) {
+          const probe = await probeOllama(url);
+          if (probe) {
+            activeOllamaUrl = url;
+            directOk = true;
+            break;
           }
         }
+
+        if (directOk) {
+          setServerBadge(true, 'Online');
+          stageText.textContent = `Loading ${shownModel}...`;
+
+          const res = await fetch(`${activeOllamaUrl}/api/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: activeRunModel,
+              messages: fullMessages,
+              stream: true,
+              think: false,
+              keep_alive: '5m',
+              options: {
+                num_ctx: ecoMode ? 2048 : 4096,
+                num_predict: ecoMode ? 320 : 1100,
+                temperature: 0.35
+              }
+            }),
+            signal: streamController.signal
+          });
+
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const lines = decoder.decode(value, { stream: true }).split('\n').filter(Boolean);
+            for (const line of lines) {
+              const j = JSON.parse(line);
+              if (j.message && j.message.content) {
+                stageText.textContent = `${shownModel} responding...`;
+                aMsg.content += j.message.content;
+                bubble.innerHTML = formatBody(aMsg.content);
+                chatArea.scrollTop = chatArea.scrollHeight;
+              }
+              if (j.done) {
+                const sec = ((performance.now() - t0) / 1000).toFixed(1);
+                const tps = j.eval_count && j.eval_duration
+                  ? ` · ${(j.eval_count / (j.eval_duration / 1e9)).toFixed(1)} tok/s`
+                  : '';
+                aMsg.stage = `${shownModel} · ${sec}s${tps}`;
+                aMsg.busy = false;
+                stageText.textContent = aMsg.stage;
+                stagePill.classList.remove('live');
+              }
+            }
+          }
+        } else {
+          // Off-network / remote device: route prompt & response through Firebase RTDB
+          usedFirebaseRelay = true;
+          setServerBadge(true, 'Online (Relay)');
+          const relayRes = await sendPromptViaFirebase(
+            fullMessages,
+            activeRunModel,
+            ecoMode,
+            msg => { if (stageText) stageText.textContent = msg; },
+            streamController.signal
+          );
+          aMsg.content = relayRes.content;
+          aMsg.stage = relayRes.stage;
+          aMsg.busy = false;
+          bubble.innerHTML = formatBody(aMsg.content);
+        }
       } catch (err) {
-        clearTimeout(analyzeTimer);
         aMsg.busy = false;
         if (err.name === 'AbortError') {
           aMsg.stage = 'Stopped';
           aMsg.content += '\n\n*[Stopped]*';
         } else {
-          aMsg.stage = 'Offline';
-          aMsg.content = 'Connection lost. Click **⏻ Wake Server** to start Ollama.';
-          setServerBadge(false, 'Offline');
+          aMsg.stage = 'Relay Error';
+          aMsg.content = `Could not reach Enoch (${err.message}). Ensure \`wake_b.py\` is running on your host PC with internet access.`;
+          if (!usedFirebaseRelay) setServerBadge(false, 'Offline');
         }
         renderChat();
       } finally {
-        clearTimeout(analyzeTimer);
         aMsg.busy = false;
         sendBtn.disabled = false;
         stopBtn.style.display = 'none';
@@ -2258,7 +2269,7 @@
         saveSessions();
         renderChat();
 
-        if (aMsg.content && !aMsg.content.startsWith('Connection lost')) {
+        if (aMsg.content && !aMsg.content.startsWith('Could not reach Enoch')) {
           const trayId = `media_${aiIdx}`;
           if (requestedMedia.wantsVideo) makeVideo(aiIdx, trayId);
           else if (requestedMedia.wantsPhoto) makePhoto(aiIdx, trayId);
